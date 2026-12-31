@@ -1,0 +1,85 @@
+namespace aether
+
+test "whitelist hard-locks critical OS and own PID" {
+    let wl = SafetyWhitelist.new(4242)
+    assert wl.is_hard_locked(4, "System")
+    assert wl.is_hard_locked(800, "csrss.exe")
+    assert wl.is_hard_locked(900, "dwm.exe")
+    assert wl.is_hard_locked(4242, "anything.exe")
+
+    let res = wl.set_rule("dwm.exe", AppRule.Auto)
+    assert res == AppRule.Protect
+    assert wl.evaluate_rule(900, "dwm.exe") == AppRule.Protect
+}
+
+test "whitelist protects audio, security, dev runtimes with user override" {
+    let wl = SafetyWhitelist.new(9999)
+    assert wl.builtin_reason(100, "Spotify.exe") == ProtectionReason.AudioAndComms
+    assert wl.builtin_reason(101, "obs64.exe") == ProtectionReason.AudioAndComms
+    assert wl.builtin_reason(102, "blood.exe") == ProtectionReason.DevRuntime
+    assert wl.builtin_reason(103, "cargo.exe") == ProtectionReason.DevRuntime
+    assert wl.builtin_reason(104, "MsMpEng.exe") == ProtectionReason.Security
+    assert wl.evaluate_rule(105, "chrome.exe") == AppRule.Auto
+
+    let _ = wl.set_rule("spotify.exe", AppRule.Auto)
+    assert wl.evaluate_rule(100, "Spotify.exe") == AppRule.Auto
+
+    let _ = wl.set_rule("chrome.exe", AppRule.Protect)
+    assert wl.is_protected(105, "chrome.exe")
+}
+
+test "state machine prevents alt+tab stutter and parks after grace cooldown" {
+    let wl = SafetyWhitelist.new(9999)
+    let sm = FocusStateMachine.new(config_for_mode(OptimizerMode.BalancedDev))
+    sm.focused_pid = 100
+    sm.track_app(100, "code.exe", 400_000_000, wl, 0)
+    sm.track_app(200, "chrome.exe", 900_000_000, wl, 0)
+
+    // At 30s (within 60s grace window): must NOT park chrome.exe
+    let a30 = sm.tick(45, 30)
+    assert a30.len() == 0
+
+    // At 61s (past cooldown): chrome.exe is parked
+    let a61 = sm.tick(45, 61)
+    assert a61.len() == 1
+    assert a61[0].kind == ActionKind.Park
+    assert a61[0].pid == 200
+
+    // Switching focus back to chrome.exe immediately emits Restore
+    let restore = sm.on_focus_changed(200, wl, 62)
+    assert restore.len() == 1
+    assert restore[0].kind == ActionKind.Restore
+    assert restore[0].pid == 200
+}
+
+test "state machine parks immediately on heavy focus app and RAM pressure" {
+    let wl = SafetyWhitelist.new(9999)
+    let _ = wl.set_rule("blender.exe", AppRule.Boost)
+    let sm = FocusStateMachine.new(config_for_mode(OptimizerMode.BalancedDev))
+    sm.focused_pid = 10
+    sm.track_app(10, "notepad.exe", 20_000_000, wl, 0)
+    sm.track_app(20, "chrome.exe", 800_000_000, wl, 0)
+    sm.track_app(30, "spotify.exe", 200_000_000, wl, 0)
+    sm.track_app(40, "blender.exe", 1_200_000_000, wl, 0)
+
+    // Focus blender.exe (Boost): boosts blender + parks notepad & chrome, NEVER parks spotify
+    let actions = sm.on_focus_changed(40, wl, 2)
+    assert actions.len() == 3
+    assert actions[0].kind == ActionKind.BoostRestore
+    assert actions[0].pid == 40
+}
+
+test "launcher fuzzy search ranks acronyms and prefixes accurately" {
+    let items: Vec<LauncherItem> = [
+        LauncherItem { name: "Notepad", target: "notepad.exe", category: LauncherCategory.App, launch_count: 1 }
+        LauncherItem { name: "Visual Studio Code", target: "code.exe", category: LauncherCategory.App, launch_count: 10 }
+        LauncherItem { name: "Cyberpunk 2077", target: "steam://rungameid/1091500", category: LauncherCategory.Steam, launch_count: 3 }
+    ]
+    let r1 = search_items(items.view_of(), "vsc")
+    assert r1.len() == 1
+    assert items[r1[0]].name == "Visual Studio Code"
+
+    let r2 = search_items(items.view_of(), "cyber")
+    assert r2.len() == 1
+    assert items[r2[0]].name == "Cyberpunk 2077"
+}

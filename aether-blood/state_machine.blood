@@ -1,0 +1,261 @@
+namespace aether
+
+@derive(Copy, Eq)
+pub enum OptimizerMode {
+    BalancedDev
+    AggressiveBoost
+    GamingHeavy
+}
+
+@derive(Copy, Eq)
+pub enum AppState {
+    Focused
+    CoolingDown
+    Parked
+    Protected
+}
+
+@derive(Copy, Eq)
+pub enum ParkTrigger {
+    CooldownExpired
+    RamPressure
+    HeavyFocusApp
+    BoostLaunch
+    Manual
+}
+
+@derive(Copy)
+pub struct OptimizerConfig {
+    pub mode: OptimizerMode
+    pub cooldown_secs: u64
+    pub ram_pressure_threshold_pct: u32
+    pub boost_focused_priority: bool
+    pub park_immediately_on_heavy_focus: bool
+}
+
+pub fn config_for_mode(mode: OptimizerMode) -> OptimizerConfig {
+    match mode {
+        OptimizerMode.BalancedDev => OptimizerConfig {
+            mode: mode
+            cooldown_secs: 60
+            ram_pressure_threshold_pct: 75
+            boost_focused_priority: false
+            park_immediately_on_heavy_focus: true
+        }
+        OptimizerMode.AggressiveBoost => OptimizerConfig {
+            mode: mode
+            cooldown_secs: 15
+            ram_pressure_threshold_pct: 65
+            boost_focused_priority: true
+            park_immediately_on_heavy_focus: true
+        }
+        OptimizerMode.GamingHeavy => OptimizerConfig {
+            mode: mode
+            cooldown_secs: 10
+            ram_pressure_threshold_pct: 60
+            boost_focused_priority: true
+            park_immediately_on_heavy_focus: true
+        }
+    }
+}
+
+pub struct TrackedApp {
+    pub exe_key: str
+    pub pid: u32
+    pub state: AppState
+    pub rule: AppRule
+    pub last_focused_sec: u64
+    pub eco_qos_active: bool
+    pub boosted_active: bool
+    pub working_set_bytes: u64
+    pub reclaimed_bytes: u64
+}
+
+@derive(Copy, Eq)
+pub enum ActionKind {
+    Park
+    Restore
+    BoostRestore
+}
+
+pub struct EngineAction {
+    pub kind: ActionKind
+    pub pid: u32
+    pub exe_key: str
+}
+
+pub struct FocusStateMachine {
+    pub enabled: bool
+    pub config: OptimizerConfig
+    pub focused_pid: u32
+    pub apps: Vec<TrackedApp>
+}
+
+pub fn FocusStateMachine.new(config: OptimizerConfig) -> FocusStateMachine {
+    FocusStateMachine {
+        enabled: true
+        config: config
+        focused_pid: 0
+        apps: []
+    }
+}
+
+pub fn FocusStateMachine.track_app(
+    mut sm: FocusStateMachine,
+    pid: u32,
+    exe_name: str,
+    ws_bytes: u64,
+    wl: SafetyWhitelist,
+    now_sec: u64,
+) {
+    let key = normalize_exe(exe_name)
+    let rule = wl.evaluate_rule(pid, exe_name)
+    let i: u64 = 0
+    while (i < sm.apps.len()) {
+        if (sm.apps[i].pid == pid) {
+            sm.apps[i].working_set_bytes = ws_bytes
+            sm.apps[i].rule = rule
+            return
+        }
+        i += 1
+    }
+    let init_state = if (pid == sm.focused_pid) {
+        AppState.Focused
+    } else if (rule == AppRule.Protect) {
+        AppState.Protected
+    } else {
+        AppState.CoolingDown
+    }
+    sm.apps.push(TrackedApp {
+        exe_key: move key
+        pid: pid
+        state: init_state
+        rule: rule
+        last_focused_sec: now_sec
+        eco_qos_active: false
+        boosted_active: false
+        working_set_bytes: ws_bytes
+        reclaimed_bytes: 0
+    })
+}
+
+pub fn FocusStateMachine.on_focus_changed(
+    mut sm: FocusStateMachine,
+    new_pid: u32,
+    wl: SafetyWhitelist,
+    now_sec: u64,
+) -> Vec<EngineAction> {
+    let actions: Vec<EngineAction> = []
+    if (new_pid == sm.focused_pid) {
+        return actions
+    }
+
+    let prev_pid = sm.focused_pid
+    sm.focused_pid = new_pid
+    let heavy_focus = false
+
+    let i: u64 = 0
+    while (i < sm.apps.len()) {
+        if (sm.apps[i].pid == prev_pid) {
+            sm.apps[i].last_focused_sec = now_sec
+            if (sm.apps[i].boosted_active) {
+                sm.apps[i].boosted_active = false
+                if (sm.enabled && sm.apps[i].rule != AppRule.Protect) {
+                    actions.push(EngineAction {
+                        kind: ActionKind.Restore
+                        pid: sm.apps[i].pid
+                        exe_key: sm.apps[i].exe_key.clone()
+                    })
+                }
+            }
+            sm.apps[i].state = if (sm.apps[i].rule == AppRule.Protect) {
+                AppState.Protected
+            } else {
+                AppState.CoolingDown
+            }
+        } else if (sm.apps[i].pid == new_pid) {
+            let rule = wl.evaluate_rule(sm.apps[i].pid, sm.apps[i].exe_key)
+            sm.apps[i].rule = rule
+            sm.apps[i].last_focused_sec = now_sec
+            let was_parked = sm.apps[i].state == AppState.Parked || sm.apps[i].eco_qos_active
+            let should_boost = sm.enabled
+                && rule != AppRule.Protect
+                && (rule == AppRule.Boost
+                    || sm.config.boost_focused_priority
+                    || sm.config.mode == OptimizerMode.GamingHeavy)
+            if (sm.enabled
+                && sm.config.park_immediately_on_heavy_focus
+                && (rule == AppRule.Boost || sm.config.mode == OptimizerMode.GamingHeavy)) {
+                heavy_focus = true
+            }
+            sm.apps[i].state = AppState.Focused
+            sm.apps[i].reclaimed_bytes = 0
+            if (sm.enabled && (was_parked || should_boost) && rule != AppRule.Protect) {
+                sm.apps[i].eco_qos_active = false
+                sm.apps[i].boosted_active = should_boost
+                actions.push(EngineAction {
+                    kind: if (should_boost) { ActionKind.BoostRestore } else { ActionKind.Restore }
+                    pid: sm.apps[i].pid
+                    exe_key: sm.apps[i].exe_key.clone()
+                })
+            }
+        }
+        i += 1
+    }
+
+    if (heavy_focus) {
+        let j: u64 = 0
+        while (j < sm.apps.len()) {
+            if (sm.apps[j].pid != new_pid
+                && sm.apps[j].rule != AppRule.Protect
+                && sm.apps[j].state != AppState.Parked) {
+                sm.apps[j].state = AppState.Parked
+                sm.apps[j].eco_qos_active = true
+                sm.apps[j].boosted_active = false
+                actions.push(EngineAction {
+                    kind: ActionKind.Park
+                    pid: sm.apps[j].pid
+                    exe_key: sm.apps[j].exe_key.clone()
+                })
+            }
+            j += 1
+        }
+    }
+    actions
+}
+
+pub fn FocusStateMachine.tick(
+    mut sm: FocusStateMachine,
+    system_ram_pct: u32,
+    now_sec: u64,
+) -> Vec<EngineAction> {
+    let actions: Vec<EngineAction> = []
+    if (!sm.enabled) {
+        return actions
+    }
+    let pressure = system_ram_pct >= sm.config.ram_pressure_threshold_pct
+    let i: u64 = 0
+    while (i < sm.apps.len()) {
+        if (sm.apps[i].state == AppState.CoolingDown
+            && sm.apps[i].rule != AppRule.Protect
+            && sm.apps[i].pid != sm.focused_pid) {
+            let elapsed = if (now_sec >= sm.apps[i].last_focused_sec) {
+                now_sec - sm.apps[i].last_focused_sec
+            } else {
+                0
+            }
+            if (pressure || elapsed >= sm.config.cooldown_secs) {
+                sm.apps[i].state = AppState.Parked
+                sm.apps[i].eco_qos_active = true
+                sm.apps[i].boosted_active = false
+                actions.push(EngineAction {
+                    kind: ActionKind.Park
+                    pid: sm.apps[i].pid
+                    exe_key: sm.apps[i].exe_key.clone()
+                })
+            }
+        }
+        i += 1
+    }
+    actions
+}

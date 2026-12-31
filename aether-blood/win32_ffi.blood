@@ -1,0 +1,35 @@
+namespace aether
+
+@repr(C) @derive(Copy)
+pub struct Win32MemStats {
+    pub total_bytes: u64
+    pub available_bytes: u64
+    pub used_bytes: u64
+    pub load_percent: u32
+    pub is_elevated: u32
+}
+
+@repr(C) @derive(Copy)
+pub struct Win32TrimResult {
+    pub before_bytes: u64
+    pub after_bytes: u64
+    pub reclaimed_bytes: u64
+    pub original_priority: u32
+    pub applied_mask: u32
+}
+
+pub extern service Win32 {
+    fn start_hooks() -> u32 = "aether_win32_start_hooks"
+    fn stop_hooks() = "aether_win32_stop_hooks"
+    fn foreground_pid() -> u32 = "aether_win32_foreground_pid"
+    fn poll_hotkey() -> u32 = "aether_win32_poll_hotkey"
+    fn current_pid() -> u32 = "aether_win32_current_pid"
+    fn system_memory() -> Win32MemStats = "aether_win32_system_memory"
+    fn park_pid(pid: u32) -> Win32TrimResult = "aether_win32_park_pid"
+    fn restore_pid(pid: u32, boost: u32) -> u32 = "aether_win32_restore_pid"
+    fn restore_all() -> u32 = "aether_win32_restore_all"
+    fn get_exe_name(pid: u32, mut out_buf: [u8]) -> u64 = "aether_win32_get_exe_name"
+    fn get_working_set(pid: u32) -> u64 = "aether_win32_get_working_set"
+    fn shell_launch(target: [u8]) -> u32 = "aether_win32_shell_launch"
+    fn sleep_ms(ms: u32) = "aether_win32_sleep_ms"
+}

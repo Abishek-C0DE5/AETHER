@@ -1,0 +1,25 @@
+[package]
+name = "aether-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "AETHER Focus-Aware RAM & CPU Optimizer and Alt+Space Launcher"
+
+[lib]
+name = "aether_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "aether"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+aether-engine = { path = "../engine" }
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-global-shortcut = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+parking_lot = "0.12"

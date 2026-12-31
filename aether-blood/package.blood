@@ -1,0 +1,19 @@
+Package {
+    name: "aether"
+    version: "0.1.0"
+    entry: "aether.main"
+    ffi: Ffi {
+        symbols: ["aether_win32_*"]
+        windows: Link {
+            c_sources: ["c/aether_win32.c"]
+            libs: ["user32", "psapi", "shell32", "dwmapi", "advapi32", "kernel32"]
+        }
+    }
+    windows: Windows {
+        icon: "assets/icon.ico"
+        product: "AETHER"
+        description: "AETHER Focus-Aware RAM & CPU Optimizer and Alt+Space Launcher (Blood)"
+        company: "AETHER Contributors"
+        copyright: "MIT License"
+    }
+}

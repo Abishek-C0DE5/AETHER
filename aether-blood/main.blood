@@ -1,0 +1,102 @@
+namespace aether
+
+fn format_mb(bytes: u64) -> str {
+    let mb = bytes / (1024 * 1024)
+    "${mb} MB"
+}
+
+fn read_exe_name(pid: u32) -> str needs { Win32 } {
+    let buf: Vec<u8> = Vec.filled(260, 0)
+    let n = Win32.get_exe_name(pid, mut buf.items.slice_mut(0, 260))
+    if (n == 0) {
+        return ""
+    }
+    std.text.from_utf8_slice(buf.view_of()[0..n]) ?? ""
+}
+
+fn execute_actions(actions: [EngineAction]) -> u64 needs { Win32 } {
+    let reclaimed: u64 = 0
+    let i: u64 = 0
+    while (i < actions.len()) {
+        match actions[i].kind {
+            ActionKind.Park => {
+                let res = Win32.park_pid(actions[i].pid)
+                reclaimed += res.reclaimed_bytes
+            }
+            ActionKind.Restore => {
+                let _ = Win32.restore_pid(actions[i].pid, 0)
+            }
+            ActionKind.BoostRestore => {
+                let _ = Win32.restore_pid(actions[i].pid, 1)
+            }
+        }
+        i += 1
+    }
+    reclaimed
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    provide { Win32 } {
+        let own_pid = Win32.current_pid()
+        let mem = Win32.system_memory()
+        let elev_str = if (mem.is_elevated == 1) { "ELEVATED" } else { "STANDARD" }
+
+        std.sys.Stdio.write_out("====================================================\n")?
+        std.sys.Stdio.write_out("  AETHER v0.1.0 (Native Blood + Win32 FFI Core)\n")?
+        std.sys.Stdio.write_out("====================================================\n")?
+        std.sys.Stdio.write_out("  Mode: Balanced Dev (60s grace | 75% RAM trigger)\n")?
+        std.sys.Stdio.write_out("  Privileges: $elev_str | RAM: ${format_mb(mem.used_bytes)} / ${format_mb(mem.total_bytes)} (${mem.load_percent}%)\n")?
+        std.sys.Stdio.write_out("  Zero-Polling Focus Hook + System Tray + Alt+Space Active\n")?
+        std.sys.Stdio.write_out("====================================================\n")?
+
+        let _ = Win32.start_hooks()
+        defer {
+            let restored = Win32.restore_all()
+            Win32.stop_hooks()
+            let _ = restored
+        }
+
+        let wl = SafetyWhitelist.new(own_pid)
+        let _ = wl.set_rule("blender.exe", AppRule.Boost)
+        let sm = FocusStateMachine.new(config_for_mode(OptimizerMode.BalancedDev))
+        let quick_apps: Vec<LauncherItem> = [
+            LauncherItem { name: "Visual Studio Code", target: "code", category: LauncherCategory.App, launch_count: 5 }
+            LauncherItem { name: "Windows Terminal", target: "wt.exe", category: LauncherCategory.App, launch_count: 5 }
+            LauncherItem { name: "Notepad", target: "notepad.exe", category: LauncherCategory.App, launch_count: 1 }
+        ]
+        let total_reclaimed: u64 = 0
+        let sec: u64 = 0
+
+        // Real-time event loop (checks zero-polling focus hook + Alt+Space hotkey + 1s cooldown tick)
+        while (true) {
+            let fg_pid = Win32.foreground_pid()
+            if (fg_pid > 4 && fg_pid != own_pid) {
+                let exe = read_exe_name(fg_pid)
+                if (!exe.is_empty() && !wl.is_protected(fg_pid, exe)) {
+                    let ws = Win32.get_working_set(fg_pid)
+                    sm.track_app(fg_pid, exe, ws, wl, sec)
+                    let focus_actions = sm.on_focus_changed(fg_pid, wl, sec)
+                    total_reclaimed += execute_actions(focus_actions.view_of())
+                }
+            }
+
+            let live_mem = Win32.system_memory()
+            let tick_actions = sm.tick(live_mem.load_percent, sec)
+            let newly_freed = execute_actions(tick_actions.view_of())
+            if (newly_freed > 0) {
+                total_reclaimed += newly_freed
+                std.sys.Stdio.write_out("[AETHER] Reclaimed ${format_mb(newly_freed)} (Session total: ${format_mb(total_reclaimed)})\n")?
+            }
+
+            if (Win32.poll_hotkey() > 0) {
+                let hits = search_items(quick_apps.view_of(), "")
+                std.sys.Stdio.write_out("[AETHER] Alt+Space Launcher Triggered (${hits.len()} indexed quick targets)\n")?
+            }
+
+            Win32.sleep_ms(1000)
+            sec += 1
+        }
+    }
+
+    0
+}

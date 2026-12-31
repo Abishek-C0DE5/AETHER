@@ -1,0 +1,124 @@
+namespace aether
+
+@derive(Copy, Eq)
+pub enum AppRule {
+    Boost
+    Auto
+    Protect
+}
+
+@derive(Copy, Eq)
+pub enum ProtectionReason {
+    CriticalSystem
+    Security
+    AudioAndComms
+    DevRuntime
+    UserProtected
+    None
+}
+
+pub struct SafetyWhitelist {
+    pub own_pid: u32
+    pub overrides: Map<str, AppRule>
+}
+
+pub fn normalize_exe(exe_name: str) -> str {
+    std.text.ascii_lower_str(exe_name.trim())
+}
+
+pub fn is_critical_os_exe(norm: str) -> bool {
+    match norm {
+        "system" | "registry" | "idle" | "smss.exe" | "csrss.exe" | "wininit.exe"
+        | "services.exe" | "lsass.exe" | "svchost.exe" | "winlogon.exe" | "dwm.exe"
+        | "explorer.exe" | "sihost.exe" | "taskhostw.exe" | "ctfmon.exe"
+        | "audiodg.exe" | "taskmgr.exe" | "aether.exe" => true
+        _ => false
+    }
+}
+
+pub fn is_security_exe(norm: str) -> bool {
+    match norm {
+        "msmpeng.exe" | "mpdefendercoreservice.exe" | "nissrv.exe"
+        | "securityhealthservice.exe" | "smartscreen.exe" | "avp.exe"
+        | "avastui.exe" | "mbamservice.exe" | "csfalconservice.exe" => true
+        _ => false
+    }
+}
+
+pub fn is_audio_or_comms_exe(norm: str) -> bool {
+    match norm {
+        "obs64.exe" | "obs32.exe" | "obs.exe" | "spotify.exe"
+        | "discord.exe" | "discordptb.exe" | "teams.exe" | "ms-teams.exe"
+        | "zoom.exe" | "voicemeeter.exe" | "audacity.exe" | "vlc.exe" => true
+        _ => false
+    }
+}
+
+pub fn is_dev_runtime_exe(norm: str) -> bool {
+    match norm {
+        "node.exe" | "cargo.exe" | "rustc.exe" | "rust-analyzer.exe"
+        | "ffmpeg.exe" | "docker.exe" | "dockerd.exe" | "vmmem"
+        | "vmmemwsl" | "wsl.exe" | "blood.exe" | "clang.exe"
+        | "cl.exe" | "link.exe" | "lld-link.exe" | "msbuild.exe"
+        | "go.exe" | "python.exe" | "deno.exe" | "bun.exe" | "git.exe" => true
+        _ => false
+    }
+}
+
+pub fn SafetyWhitelist.new(own_pid: u32) -> SafetyWhitelist {
+    SafetyWhitelist {
+        own_pid: own_pid
+        overrides: Map.new()
+    }
+}
+
+pub fn SafetyWhitelist.is_hard_locked(wl: SafetyWhitelist, pid: u32, exe_name: str) -> bool {
+    if (pid <= 4 || pid == wl.own_pid) {
+        return true
+    }
+    is_critical_os_exe(normalize_exe(exe_name))
+}
+
+pub fn SafetyWhitelist.builtin_reason(wl: SafetyWhitelist, pid: u32, exe_name: str) -> ProtectionReason {
+    if (wl.is_hard_locked(pid, exe_name)) {
+        return ProtectionReason.CriticalSystem
+    }
+    let norm = normalize_exe(exe_name)
+    if (is_security_exe(norm)) {
+        return ProtectionReason.Security
+    }
+    if (is_audio_or_comms_exe(norm)) {
+        return ProtectionReason.AudioAndComms
+    }
+    if (is_dev_runtime_exe(norm)) {
+        return ProtectionReason.DevRuntime
+    }
+    ProtectionReason.None
+}
+
+pub fn SafetyWhitelist.set_rule(mut wl: SafetyWhitelist, exe_name: str, rule: AppRule) -> AppRule {
+    let norm = normalize_exe(exe_name)
+    if (is_critical_os_exe(norm)) {
+        return AppRule.Protect
+    }
+    wl.overrides.insert(move norm, rule)
+    rule
+}
+
+pub fn SafetyWhitelist.evaluate_rule(wl: SafetyWhitelist, pid: u32, exe_name: str) -> AppRule {
+    if (wl.is_hard_locked(pid, exe_name)) {
+        return AppRule.Protect
+    }
+    let norm = normalize_exe(exe_name)
+    if (wl.overrides.lookup(norm) is .Some(r)) {
+        return r
+    }
+    if (wl.builtin_reason(pid, exe_name) != ProtectionReason.None) {
+        return AppRule.Protect
+    }
+    AppRule.Auto
+}
+
+pub fn SafetyWhitelist.is_protected(wl: SafetyWhitelist, pid: u32, exe_name: str) -> bool {
+    wl.evaluate_rule(pid, exe_name) == AppRule.Protect
+}

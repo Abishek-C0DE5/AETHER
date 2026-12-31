@@ -1,0 +1,10 @@
+/target
+/ui/node_modules
+/ui/dist
+/aether-blood/*.exe
+/aether-blood/*.pdb
+**/*.rs.bk
+*.db
+*.db-journal
+.DS_Store
+Thumbs.db

@@ -1,0 +1,87 @@
+namespace aether
+
+@derive(Copy, Eq)
+pub enum LauncherCategory {
+    App
+    Steam
+    Epic
+    DevProject
+}
+
+pub struct LauncherItem {
+    pub name: str
+    pub target: str
+    pub category: LauncherCategory
+    pub launch_count: u32
+}
+
+/// Fast fuzzy matcher: exact > prefix > substring > acronym/subsequence + launch frequency boost.
+pub fn fuzzy_score(query: str, candidate: str, launch_count: u32) -> Option<i64> {
+    let q = std.text.ascii_lower_str(query.trim())
+    if (q.is_empty()) {
+        return .Some(launch_count.to_i64() * 10)
+    }
+    let c = std.text.ascii_lower_str(candidate)
+    if (c == q) {
+        return .Some(10000 + launch_count.to_i64() * 15)
+    }
+    if (c.starts_with(q)) {
+        return .Some(8000 - (c.len() - q.len()).to_i64() + launch_count.to_i64() * 15)
+    }
+    if (c.contains(q)) {
+        return .Some(5500 + launch_count.to_i64() * 15)
+    }
+
+    // Subsequence + acronym scoring (e.g. "vsc" -> "Visual Studio Code")
+    let qi: u64 = 0
+    let ci: u64 = 0
+    let score: i64 = 2000
+    let prev_match: i64 = -2
+    while (ci < c.len() && qi < q.len()) {
+        if (c.byte(ci) == q.byte(qi)) {
+            if (ci.to_i64() == prev_match + 1) {
+                score += 120
+            }
+            if (ci == 0 || c.byte(ci - 1) == 32 || c.byte(ci - 1) == 45 || c.byte(ci - 1) == 95) {
+                score += 180
+            }
+            prev_match = ci.to_i64()
+            qi += 1
+        }
+        ci += 1
+    }
+    if (qi == q.len()) {
+        .Some(score - c.len().to_i64() * 2 + launch_count.to_i64() * 15)
+    } else {
+        .None
+    }
+}
+
+pub fn search_items(items: [LauncherItem], query: str) -> Vec<u64> {
+    let best_idx: Vec<u64> = []
+    let best_scores: Vec<i64> = []
+    let i: u64 = 0
+    while (i < items.len()) {
+        if (fuzzy_score(query, items[i].name, items[i].launch_count) is .Some(sc)) {
+            best_idx.push(i)
+            best_scores.push(sc)
+        }
+        i += 1
+    }
+    // Simple insertion sort descending by score (fast for small top-N matches)
+    let a: u64 = 1
+    while (a < best_idx.len()) {
+        let key_idx = best_idx[a]
+        let key_sc = best_scores[a]
+        let b = a
+        while (b > 0 && best_scores[b - 1] < key_sc) {
+            best_idx[b] = best_idx[b - 1]
+            best_scores[b] = best_scores[b - 1]
+            b -= 1
+        }
+        best_idx[b] = key_idx
+        best_scores[b] = key_sc
+        a += 1
+    }
+    best_idx
+}
